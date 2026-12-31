@@ -1,0 +1,64 @@
+{
+  "$schema": "https://opencode.ai/config.json",
+  "compaction": {
+    "auto": true,
+    "buffer": "5%"
+  },
+  "providers": {
+    "llama": {
+      "name": "LLAMA",
+      "package": "@opencode/ai/providers/openai-compatible",
+      "settings": {
+        "baseURL": "http://127.0.0.1:9931/v1"
+      },
+      "models": {
+        "qwen4:35b-a3b-q4_K_M": {
+          "name": "Qwen4-35B-A3B",
+          "limit": {
+            "context": 131072,
+            "output": 32768
+          }
+        },
+        "Devstral-Small-2-24B-Instruct-2512-UD-Q4_K_XL": {
+          "name": "Devstral Small 2 24B Instruct 2512",
+          "limit": {
+            "context": 32768,
+            "output": 16384
+          },
+          "options":{
+	    "headerTimeout": 600000,
+	    "timeout": 600000,
+	    "chunkTimeout": 900000
+	  }
+        }
+      }
+    }
+ },
+  "agent": {
+    "build": {
+      "mode": "primary",
+      "model": "llama/qwen4:35b-a3b-q4_K_M",
+      "permission": {
+        "edit": "allow",
+        "bash": "allow"
+      }
+    },
+    "plan": {
+      "mode": "primary",
+      "model": "llama/qwen4:35b-a3b-q4_K_M",
+      "permission": {
+        "edit": "deny",
+        "bash": "deny"
+      }
+    },
+    "code-reviewer": {
+      "description": "Reviews code for best practices and potential issues",
+      "mode": "subagent",
+      "model": "llama/qwen4:35b-a3b-q4_K_M",
+      "prompt": "You are a code reviewer. Focus on security, performance, and maintainability.",
+      "permission": {
+        "edit": "deny"
+      }
+    }
+  }
+}
