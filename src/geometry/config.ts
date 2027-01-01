@@ -1,12 +1,14 @@
 import type { GeometryConfig } from "./types.ts";
 
 /**
- * Explicit geometry configuration. All tolerances are fractions of a
- * data-derived reference size (median line height / width of the document
- * being analysed), never absolute coordinate units: receipts in the dataset
- * span heights 18..93 and coordinate ranges from ~400 to ~2200 units, so no
- * single absolute threshold can fit all five. Original coordinates are
- * never scaled or clipped; the reference is used only to scale tolerances.
+ * Explicit geometry configuration. Tolerances are fractions of a
+ * data-derived reference size (median line height of the document being
+ * analysed) or of a pair's own smaller extent, never absolute coordinate
+ * units: receipts in the dataset span heights 18..93 and coordinate ranges
+ * from ~400 to ~2200 units, so no single absolute threshold can fit all
+ * five. Original coordinates are never scaled or clipped; the reference
+ * only scales tolerances. The column left-edge tolerance is pair-local
+ * (see `findColumnGroups`), so the median line width no longer scales it.
  *
  * Defaults were checked against all five real fixtures (see
  * docs/stage-3-report.md): they recover the visually obvious bands

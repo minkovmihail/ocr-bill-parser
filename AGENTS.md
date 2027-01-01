@@ -20,11 +20,6 @@ Work in small, reviewable stages. Before each stage, state its goal and planned 
 
 **Stop and ask the user whenever a consequential ambiguity, product decision, or missing requirement appears.** Explain the ambiguity, why it matters, viable options, and your recommendation. Do not guess or enter a long reasoning loop. Wait for explicit approval before starting the next stage.
 
-Stage 1 is reconnaissance only. Do not implement parser logic, normalization, or heuristics. Do not advance to another stage without user approval.
-
-## Initial task
-For Stage 1, inspect the repository and root `test-data.txt`; produce `docs/dataset-reconnaissance.md` only. Follow the Stage 1 prompt supplied by the user.
-
 ## Reference material
 - `docs/ocr-design-notes.md` — observed OCR structures, receipt-specific challenges, proposed architecture, canonical model, and validation questions. Proposals are not final until verified and approved.
 - `test-data.txt` — source of truth for the initial real OCR examples.

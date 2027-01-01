@@ -75,13 +75,39 @@ export function findVerticalAlignments(refs: readonly SpatialRef[], cfg: Geometr
   return out;
 }
 
+/** Whether `ref` would join a band anchored on `anchor` under the row
+ *  criteria (vertical overlap, centre-y closeness, or small gap). */
+function fitsBand(ref: SpatialRef, anchor: SpatialRef, cfg: GeometryConfig, refHeight: number): boolean {
+  const ext = frameExtent(ref.frame, "y");
+  const anchorExt = frameExtent(anchor.frame, "y");
+  const overlap = Math.min(ext.end, anchorExt.end) - Math.max(ext.start, anchorExt.start);
+  const denom = Math.min(ext.length, anchorExt.length);
+  const overlapRatio = denom > 0 ? overlap / denom : 0;
+  const centreClose = centerYDifference(ref.frame, anchor.frame) <= cfg.centerToleranceHeightRatio * Math.min(Math.max(ref.frame.height, 1), Math.max(anchor.frame.height, 1));
+  return overlapRatio >= cfg.verticalOverlapRatio || centreClose || verticalGap(ref.frame, anchor.frame) <= cfg.rowGapRatio * refHeight;
+}
+
 /** Group lines into candidate rows: sort by centre-y, then join when the
  *  next line overlaps / is centre-close / is gap-close to the current band.
  *  Bands only grow downward; a line that does not fit starts a new band.
- *  Multiline blocks are not special-cased: their lines join independently. */
+ *  Multiline blocks are not special-cased: their lines join independently.
+ *
+ *  Singleton handling — a band of one is not forced into a multi-line row
+ *  and is not silently dropped:
+ *  - A normal singleton (positive frame, height within 2x the reference
+ *    height) is returned as a single-member row candidate carrying
+ *    `single_member` evidence. It is flagged `ambiguous` when it would
+ *    fit a member of a neighbouring band (but not that band's anchor),
+ *    i.e. its isolation rests on the anchor rule alone.
+ *  - Degenerate frames (`width <= 0` or `height <= 0`) never enter a band,
+ *    and a singleton band taller than 2x the reference height is omitted
+ *    here. Both surface via `GeometryResult.unassigned` (lines in no row
+ *    group), preserving uncertainty instead of forcing a placement. */
 export function findRowGroups(refs: readonly SpatialRef[], cfg: GeometryConfig, refHeight: number): GroupCandidate[] {
-  const sorted = [...refs].sort((a, b) =>
-    centerY(a.frame) - centerY(b.frame) || centerX(a.frame) - centerX(b.frame) || a.id.localeCompare(b.id));
+  const sorted = [...refs]
+    .filter((r) => r.frame.width > 0 && r.frame.height > 0)
+    .sort((a, b) =>
+      centerY(a.frame) - centerY(b.frame) || centerX(a.frame) - centerX(b.frame) || a.id.localeCompare(b.id));
   // Anchor each band to its FIRST member's extent/centre. Comparing against
   // a growing union bottom would chain successive rows into one band.
   const bands: { members: SpatialRef[]; top: number; bottom: number; anchor: SpatialRef; evidence: Set<EvidenceCode> }[] = [];
@@ -107,40 +133,87 @@ export function findRowGroups(refs: readonly SpatialRef[], cfg: GeometryConfig, 
     }
     bands.push({ members: [ref], top: ext.start, bottom: ext.end, anchor: ref, evidence: new Set() });
   }
-  return bands.map((band, i) => {
-    const wide = band.members.some((m) => m.frame.height > refHeight * 2);
+  // Drop singleton bands that cannot support a row candidate (tall spans).
+  const retained = bands.filter((band) => !(band.members.length === 1 && refHeight > 0 && band.members[0]!.frame.height > refHeight * 2));
+  return retained.map((band, i) => {
+    const wide = refHeight > 0 && band.members.some((m) => m.frame.height > refHeight * 2);
+    const evidence: EvidenceCode[] = [...band.evidence, "same_row_band"];
+    let ambiguous = wide;
+    let notes: string[] = wide ? ["member height exceeds 2x reference height; band may contain stacked content"] : [];
+    if (band.members.length === 1) {
+      evidence.push("single_member");
+      // Isolation from neighbouring bands is only certain if the line fits
+      // no member of any other retained band; fitting a non-anchor member
+      // means the anchor rule alone decided its placement.
+      const closeToNeighbour = retained.some((other) => other !== band && other.members.some((m) => fitsBand(band.members[0]!, m, cfg, refHeight)));
+      if (closeToNeighbour) {
+        ambiguous = true;
+        evidence.push("ambiguous_overlap");
+        notes = ["singleton fits a non-anchor member of a neighbouring band; row placement is anchor-dependent"];
+      }
+    }
     return {
       id: `row-${i}`, type: "row" as const, members: band.members,
       bounds: boundsOf(band.members), tolerance: cfg.centerToleranceHeightRatio * refHeight,
-      evidence: [...band.evidence, "same_row_band"],
-      ambiguous: wide || band.members.length === 1 ? wide : false,
-      notes: wide ? ["member height exceeds 2x reference height; band may contain stacked content"] : [],
+      evidence, ambiguous, notes,
     };
   });
 }
 
-/** Column candidates from left-edge clustering of lines. Lines whose left
- *  edge falls within tolerance of a cluster anchor join it; clusters with
- *  fewer than minColumnMembers are dropped (members stay unassigned, not
- *  forced into a column). */
+/** Column candidates from left-edge clustering of lines.
+ *
+ *  Successive-gap, pair-local clustering: lines are sorted by left edge
+ *  and a line joins the previous line's cluster only when the gap between
+ *  their left edges is within `columnLeftToleranceRatio` of the *smaller*
+ *  of the two widths. The previous implementation compared every line to
+ *  a cluster anchor using `ratio * median(document line width)`; a wide
+ *  header inflated that single tolerance so narrow lines up to ~109 units
+ *  away (receipt 2) counted as the same column. Pair-local tolerance
+ *  cannot be inflated by an unrelated wide line, and chaining on the
+ *  preceding line (rather than the anchor) keeps a gradually drifting
+ *  column together instead of fragmenting it at the anchor's reach.
+ *  Trade-offs: a cluster can bridge two distinct columns when intermediate
+ *  wide lines step the left edge gradually (flagged via the spread check
+ *  below), and a very wide line next to a narrow one is kept apart even
+ *  when its left edge is close relative to its own width — wide lines are
+ *  the ones likely to span columns, so keeping them apart is the safer
+ *  error. `refWidth` is retained for call-site compatibility and is used
+ *  only as a fallback width for degenerate (`width <= 0`) frames.
+ *  Clusters with fewer than minColumnMembers are dropped (members stay
+ *  unassigned, not forced into a column). */
 export function findColumnGroups(refs: readonly SpatialRef[], cfg: GeometryConfig, refWidth: number): GroupCandidate[] {
-  const tol = cfg.columnLeftToleranceRatio * refWidth;
+  const effectiveWidth = (r: SpatialRef): number => (r.frame.width > 0 ? r.frame.width : Math.max(refWidth, 1));
   const sorted = [...refs].sort((a, b) => a.frame.x - b.frame.x || a.id.localeCompare(b.id));
-  const clusters: { anchorX: number; members: SpatialRef[] }[] = [];
+  const clusters: SpatialRef[][] = [];
   for (const ref of sorted) {
-    const cluster = clusters.find((c) => Math.abs(ref.frame.x - c.anchorX) <= tol);
-    if (cluster) cluster.members.push(ref);
-    else clusters.push({ anchorX: ref.frame.x, members: [ref] });
+    const prevCluster = clusters[clusters.length - 1];
+    const prev = prevCluster?.[prevCluster.length - 1];
+    if (prev) {
+      const gap = ref.frame.x - prev.frame.x; // >= 0: input sorted by x
+      const tol = cfg.columnLeftToleranceRatio * Math.min(effectiveWidth(prev), effectiveWidth(ref));
+      if (gap <= tol) {
+        prevCluster!.push(ref);
+        continue;
+      }
+    }
+    clusters.push([ref]);
   }
-  return clusters.filter((c) => c.members.length >= cfg.minColumnMembers).map((c, i) => {
-    const medW = median(c.members.map((m) => m.frame.width));
-    const spanning = c.members.some((m) => m.frame.width >= cfg.spanningWidthRatio * Math.max(medW, 1));
+  return clusters.filter((members) => members.length >= cfg.minColumnMembers).map((members, i) => {
+    const medW = median(members.map((m) => m.frame.width));
+    const spanning = members.some((m) => m.frame.width >= cfg.spanningWidthRatio * Math.max(medW, 1));
+    // Chained clusters accumulate drift: a total left-edge spread larger
+    // than the pair tolerance at the cluster's median width may indicate
+    // bridging of distinct columns through intermediate lines.
+    const spread = members[members.length - 1]!.frame.x - members[0]!.frame.x;
+    const drifted = spread > cfg.columnLeftToleranceRatio * Math.max(medW, 1);
+    const notes: string[] = [];
+    if (spanning) notes.push("one or more members are much wider than the cluster median; they may span multiple columns");
+    if (drifted) notes.push("left-edge spread exceeds the pair tolerance at the cluster median width; cluster may chain across distinct columns");
     return {
-      id: `col-${i}`, type: "column" as const, members: c.members,
-      bounds: boundsOf(c.members), tolerance: tol,
+      id: `col-${i}`, type: "column" as const, members,
+      bounds: boundsOf(members), tolerance: cfg.columnLeftToleranceRatio * Math.max(medW, 1),
       evidence: ["left_edge_close", "same_column_band"],
-      ambiguous: spanning,
-      notes: spanning ? ["one or more members are much wider than the cluster median; they may span multiple columns"] : [],
+      ambiguous: spanning || drifted, notes,
     };
   });
 }
@@ -165,16 +238,26 @@ function ordersDiffer(a: readonly string[], b: readonly string[]): boolean {
   return a.some((id, i) => b[i] !== id);
 }
 
-function buildHypotheses(refs: readonly SpatialRef[], rows: readonly GroupCandidate[], level: "line" | "block", cfg: GeometryConfig): ReadingOrderHypothesis[] {
-  const rowIndex = new Map<string, number>();
-  rows.forEach((row, i) => row.members.forEach((m) => rowIndex.set(m.id, i)));
+export function buildHypotheses(refs: readonly SpatialRef[], rows: readonly GroupCandidate[], level: "line" | "block", cfg: GeometryConfig): ReadingOrderHypothesis[] {
+  // Association is by explicit source indices only — never by ID naming
+  // conventions. Row members are line refs carrying
+  // `blockIndex`/`lineIndex`; a block ref is associated with the lines
+  // whose `blockIndex` equals the block's, regardless of how either id
+  // was generated. (The previous implementation matched line ids by
+  // `${blockId}-l` prefix, which broke for any non-canonical ids.)
+  const lineRowIndex = new Map<string, number>(); // "blockIndex:lineIndex" -> row index
+  const blockRowIndex = new Map<number, number>(); // blockIndex -> earliest row containing one of its lines
+  rows.forEach((row, i) => row.members.forEach((m) => {
+    if (m.lineIndex !== undefined) lineRowIndex.set(`${m.blockIndex}:${m.lineIndex}`, i);
+    const earliest = blockRowIndex.get(m.blockIndex);
+    if (earliest === undefined || i < earliest) blockRowIndex.set(m.blockIndex, i);
+  }));
   const refRowIndex = (ref: SpatialRef): number => {
-    if (level === "line") return rowIndex.get(ref.id) ?? Number.MAX_SAFE_INTEGER;
-    // Block hypothesis: use the earliest row containing any of the block's lines.
-    const indices = [...rowIndex.entries()]
-      .filter(([id]) => id.startsWith(`${ref.id}-l`))
-      .map(([, idx]) => idx);
-    return indices.length ? Math.min(...indices) : Number.MAX_SAFE_INTEGER;
+    // Unassigned refs (no row group) sort after every row-assigned ref in
+    // the row_group_then_x hypothesis; that ordering is a hypothesis,
+    // not a claim that the ref belongs to the last row.
+    if (level === "line") return ref.lineIndex !== undefined ? lineRowIndex.get(`${ref.blockIndex}:${ref.lineIndex}`) ?? Number.MAX_SAFE_INTEGER : Number.MAX_SAFE_INTEGER;
+    return blockRowIndex.get(ref.blockIndex) ?? Number.MAX_SAFE_INTEGER;
   };
   const rowOrdered = [...refs].sort((a, b) =>
     refRowIndex(a) - refRowIndex(b) ||

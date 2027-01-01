@@ -104,7 +104,10 @@ export interface GeometryConfig {
   readonly centerToleranceWidthRatio: number;
   /** Extra vertical gap (fraction of reference height) allowed when grouping a row. */
   readonly rowGapRatio: number;
-  /** Left-edge tolerance as a fraction of the reference width for columns. */
+  /** Left-edge tolerance as a fraction of the *pair's own* smaller width.
+   *  Applied to the gap between successive lines in x order (see
+   *  `findColumnGroups`); deliberately not scaled by the document median
+   *  width, which a single wide line can inflate for every narrow line. */
   readonly columnLeftToleranceRatio: number;
   /** Minimum members for a column candidate. */
   readonly minColumnMembers: number;
@@ -129,5 +132,11 @@ export interface GeometryResult {
   readonly multilineGroups: readonly GroupCandidate[];
   readonly readingOrders: readonly ReadingOrderHypothesis[];
   readonly config: GeometryConfig;
+  /** Lines placed in no row group. A line is unassigned only when a row
+   *  candidate cannot be supported: its frame is degenerate
+   *  (`width <= 0` or `height <= 0`) or it is a singleton band whose height
+   *  exceeds twice the reference height (it may span several rows).
+   *  A normal singleton band is *not* unassigned: it stays in `rowGroups`
+   *  as a single-member row candidate with `single_member` evidence. */
   readonly unassigned: readonly SpatialRef[];
 }

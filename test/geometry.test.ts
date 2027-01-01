@@ -3,10 +3,11 @@ import { describe, it } from "node:test";
 import { loadReceiptFixtures } from "../src/fixtures.ts";
 import { normalizeDocument } from "../src/normalize.ts";
 import {
-  analyzeGeometry, axisOverlap, axisOverlapRatio, centerX, centerY,
-  contains, findColumnGroups, findRowGroups, intersects, resolveGeometryConfig,
-  unionFrame, verticalGap,
+  analyzeGeometry, axisOverlap, axisOverlapRatio, buildHypotheses, centerX, centerY,
+  contains, findColumnGroups, findHorizontalAlignments, findRowGroups,
+  findVerticalAlignments, intersects, resolveGeometryConfig, unionFrame, verticalGap,
 } from "../src/geometry/index.ts";
+import type { GroupCandidate } from "../src/geometry/index.ts";
 import type { GeometryConfig, SpatialRef } from "../src/geometry/index.ts";
 
 const F = (x: number, y: number, width: number, height: number) => ({ x, y, width, height });
@@ -67,6 +68,184 @@ describe("row and column grouping", () => {
     assert.equal(cols.length, 1);
     assert.equal(cols[0]!.ambiguous, true);
     assert.match(cols[0]!.notes.join(" "), /span/);
+  });
+  it("does not let a wide line swallow narrow lines near its left edge", () => {
+    // Wide header at x=0; narrow lines at x=20..24. Pair-local tolerance is
+    // 0.3 * min(300, 50) = 15, so the wide line starts its own (dropped)
+    // cluster instead of anchoring a median-width tolerance that would
+    // absorb the narrow lines.
+    const refs = [
+      ref("wide", F(0, 0, 300, 20)),
+      ref("n1", F(20, 30, 50, 20)), ref("n2", F(22, 60, 50, 20)), ref("n3", F(24, 90, 50, 20)),
+    ];
+    const cols = findColumnGroups(refs, CFG, 50);
+    assert.equal(cols.length, 1);
+    assert.deepEqual(cols[0]!.members.map((m) => m.id), ["n1", "n2", "n3"]);
+  });
+  it("keeps varying-width lines together when successive gaps are small", () => {
+    const refs = [ref("a", F(10, 0, 80, 20)), ref("b", F(14, 30, 40, 20)), ref("c", F(18, 60, 100, 20))];
+    const cols = findColumnGroups(refs, CFG, 80);
+    assert.equal(cols.length, 1);
+    assert.deepEqual(cols[0]!.members.map((m) => m.id), ["a", "b", "c"]);
+  });
+  it("fragments a column whose left edges jump beyond the pair tolerance", () => {
+    const refs = [ref("a", F(10, 0, 50, 20)), ref("b", F(40, 30, 50, 20)), ref("c", F(70, 60, 50, 20))];
+    assert.equal(findColumnGroups(refs, CFG, 50).length, 0);
+  });
+  it("flags a gradually drifting chained cluster as ambiguous", () => {
+    // Each successive gap (15) is within 0.3 * 100, so all chain together,
+    // but the total spread (45) exceeds that tolerance at the median width.
+    const refs = [10, 25, 40, 55].map((x, i) => ref(`d${i}`, F(x, i * 30, 100, 20)));
+    const cols = findColumnGroups(refs, CFG, 100);
+    assert.equal(cols.length, 1);
+    assert.equal(cols[0]!.members.length, 4);
+    assert.equal(cols[0]!.ambiguous, true);
+    assert.match(cols[0]!.notes.join(" "), /spread/);
+  });
+});
+
+describe("singleton rows and unassigned lines", () => {
+  it("keeps an isolated normal line as a single-member row candidate", () => {
+    const rows = findRowGroups([ref("a", F(0, 0, 50, 20)), ref("c", F(0, 40, 50, 20))], CFG, 20);
+    assert.equal(rows.length, 2);
+    assert.deepEqual(rows[1]!.members.map((m) => m.id), ["c"]);
+    assert.ok(rows[1]!.evidence.includes("single_member"));
+    assert.equal(rows[1]!.ambiguous, false);
+  });
+  it("flags a singleton whose isolation rests on the band anchor alone", () => {
+    // "s" fits band 1's non-anchor member "b" (gap 0) but not its anchor
+    // "a", so the anchor rule alone decided its placement.
+    const refs = [ref("a", F(0, 0, 50, 20)), ref("b", F(0, 14, 50, 20)), ref("s", F(0, 30, 50, 20))];
+    const rows = findRowGroups(refs, CFG, 20);
+    assert.equal(rows.length, 2);
+    assert.equal(rows[1]!.members.length, 1);
+    assert.equal(rows[1]!.ambiguous, true);
+    assert.ok(rows[1]!.evidence.includes("single_member"));
+    assert.ok(rows[1]!.evidence.includes("ambiguous_overlap"));
+  });
+  it("excludes degenerate frames from row groups", () => {
+    const rows = findRowGroups([ref("a", F(0, 0, 50, 20)), ref("z", F(0, 100, 50, 0))], CFG, 20);
+    assert.deepEqual(rows.flatMap((r) => r.members.map((m) => m.id)), ["a"]);
+  });
+  it("puts a tall singleton in unassigned via analyzeGeometry", () => {
+    const doc = normalizeDocument({
+      text: "a\nb\ntall",
+      blocks: [
+        { frame: F(0, 0, 100, 100), text: "a\nb", lines: [
+          { frame: F(0, 0, 50, 20), text: "a", elements: [{ frame: F(0, 0, 50, 20), text: "a" }] },
+          { frame: F(0, 30, 50, 20), text: "b", elements: [{ frame: F(0, 30, 50, 20), text: "b" }] },
+        ] },
+        { frame: F(0, 200, 100, 100), text: "tall", lines: [
+          { frame: F(0, 200, 50, 100), text: "tall", elements: [{ frame: F(0, 200, 50, 100), text: "tall" }] },
+        ] },
+      ],
+    });
+    const g = analyzeGeometry(doc);
+    assert.deepEqual(g.unassigned.map((r) => r.id), ["b1-l0"]);
+    assert.ok(!g.rowGroups.flatMap((r) => r.members).some((m) => m.id === "b1-l0"));
+  });
+});
+
+describe("findHorizontalAlignments", () => {
+  const pair = (a: ReturnType<typeof F>, b: ReturnType<typeof F>) =>
+    findHorizontalAlignments([ref("a", a), ref("b", b)], CFG, 20);
+  it("reports exact alignment with both evidence codes", () => {
+    const [c] = pair(F(0, 0, 50, 20), F(100, 0, 50, 20));
+    assert.ok(c);
+    assert.equal(c!.axis, "horizontal");
+    assert.equal(c!.centerDifference, 0);
+    assert.equal(c!.overlapRatio, 1);
+    assert.deepEqual([...c!.evidence].sort(), ["center_y_close", "vertical_overlap"]);
+    assert.equal(c!.ambiguous, false);
+  });
+  it("reports approximate alignment when centres are close", () => {
+    const [c] = pair(F(0, 0, 50, 20), F(100, 2, 50, 20));
+    assert.ok(c);
+    assert.equal(c!.overlapRatio, 0.9);
+    assert.deepEqual([...c!.evidence].sort(), ["center_y_close", "vertical_overlap"]);
+  });
+  it("reports partial overlap with only vertical_overlap, flagged ambiguous", () => {
+    const [c] = pair(F(0, 0, 50, 20), F(100, 12, 50, 20));
+    assert.ok(c);
+    assert.equal(c!.overlapRatio, 0.4);
+    assert.deepEqual([...c!.evidence].sort(), ["vertical_overlap"]);
+    assert.equal(c!.ambiguous, true);
+  });
+  it("reports no candidate for vertically separated lines", () => {
+    assert.equal(pair(F(0, 0, 50, 20), F(100, 100, 50, 20)).length, 0);
+  });
+  it("handles different box sizes: same centre, and overlap-only", () => {
+    const [sameCentre] = pair(F(0, 0, 50, 10), F(100, -10, 50, 30));
+    assert.ok(sameCentre);
+    assert.equal(sameCentre!.centerDifference, 0);
+    assert.equal(sameCentre!.overlapRatio, 1);
+    const [overlapOnly] = pair(F(0, 0, 50, 10), F(100, 2, 50, 30));
+    assert.ok(overlapOnly);
+    assert.deepEqual([...overlapOnly!.evidence].sort(), ["vertical_overlap"]);
+    assert.equal(overlapOnly!.ambiguous, false); // overlapRatio 0.8 >= 0.5
+  });
+});
+
+describe("findVerticalAlignments", () => {
+  const pair = (a: ReturnType<typeof F>, b: ReturnType<typeof F>) =>
+    findVerticalAlignments([ref("a", a), ref("b", b)], CFG, 20);
+  it("reports exact alignment with both evidence codes", () => {
+    const [c] = pair(F(0, 0, 20, 50), F(0, 100, 20, 50));
+    assert.ok(c);
+    assert.equal(c!.axis, "vertical");
+    assert.equal(c!.centerDifference, 0);
+    assert.equal(c!.overlapRatio, 1);
+    assert.deepEqual([...c!.evidence].sort(), ["center_x_close", "horizontal_overlap"]);
+    assert.equal(c!.ambiguous, false);
+  });
+  it("reports approximate alignment when centres are close", () => {
+    const [c] = pair(F(0, 0, 20, 50), F(2, 100, 20, 50));
+    assert.ok(c);
+    assert.deepEqual([...c!.evidence].sort(), ["center_x_close", "horizontal_overlap"]);
+  });
+  it("reports partial overlap with only horizontal_overlap, flagged ambiguous", () => {
+    const [c] = pair(F(0, 0, 20, 50), F(12, 100, 20, 50));
+    assert.ok(c);
+    assert.equal(c!.overlapRatio, 0.4);
+    assert.deepEqual([...c!.evidence].sort(), ["horizontal_overlap"]);
+    assert.equal(c!.ambiguous, true);
+  });
+  it("reports no candidate for horizontally separated lines", () => {
+    assert.equal(pair(F(0, 0, 20, 50), F(100, 100, 20, 50)).length, 0);
+  });
+  it("handles different box sizes: same centre, and overlap-only", () => {
+    const [sameCentre] = pair(F(0, 0, 10, 50), F(-10, 100, 30, 50));
+    assert.ok(sameCentre);
+    assert.equal(sameCentre!.centerDifference, 0);
+    assert.equal(sameCentre!.overlapRatio, 1);
+    const [overlapOnly] = pair(F(0, 0, 10, 50), F(2, 100, 30, 50));
+    assert.ok(overlapOnly);
+    assert.deepEqual([...overlapOnly!.evidence].sort(), ["horizontal_overlap"]);
+    assert.equal(overlapOnly!.ambiguous, false);
+  });
+});
+
+describe("buildHypotheses source-index association", () => {
+  const row = (id: string, members: SpatialRef[]): GroupCandidate => ({
+    id, type: "row", members, bounds: F(0, 0, 10, 10), tolerance: 0,
+    evidence: ["same_row_band"], ambiguous: false, notes: [],
+  });
+  it("associates blocks with lines by blockIndex, independent of id naming", () => {
+    // Ids deliberately encode no source indices. Block "BLOCK-X" (block 7)
+    // is leftmost by x, but its lines are in row 1 while "BLOCK-Y"
+    // (block 3) is in row 0, so row-group order must put BLOCK-Y first.
+    const blockX: SpatialRef = { kind: "block", id: "BLOCK-X", frame: F(0, 0, 50, 20), blockIndex: 7 };
+    const blockY: SpatialRef = { kind: "block", id: "BLOCK-Y", frame: F(100, 0, 50, 20), blockIndex: 3 };
+    const lineBaz = ref("line-baz", F(100, 0, 50, 20), 3, 0);
+    const lineBar = ref("line-bar", F(0, 40, 50, 20), 7, 0);
+    const lineFoo = ref("line-foo", F(50, 40, 50, 20), 7, 1);
+    const rows = [row("row-0", [lineBaz]), row("row-1", [lineBar, lineFoo])];
+    const blockOrder = buildHypotheses([blockX, blockY], rows, "block", CFG)
+      .find((h) => h.strategy === "row_group_then_x")!;
+    assert.deepEqual(blockOrder.refs.map((r) => r.id), ["BLOCK-Y", "BLOCK-X"]);
+    const lineOrder = buildHypotheses([lineFoo, lineBar, lineBaz], rows, "line", CFG)
+      .find((h) => h.strategy === "row_group_then_x")!;
+    assert.deepEqual(lineOrder.refs.map((r) => r.id), ["line-baz", "line-bar", "line-foo"]);
   });
 });
 
@@ -136,9 +315,17 @@ describe("characterization: all five real fixtures (geometric only)", () => {
         assert.deepEqual(r.frame, doc.lines[i]!.frame, `receipt ${fixture.id} line ${i} frame`);
         assert.equal(r.id, doc.lines[i]!.id);
       }
-      // Row groups partition the lines exactly once.
+      // Every line is in exactly one row group or in unassigned; normal
+      // singletons stay in rowGroups with single_member evidence, and
+      // unassigned is empty on these fixtures (no degenerate or tall
+      // singleton frames).
       const grouped = g1.rowGroups.flatMap((r) => r.members.map((m) => m.id)).sort();
-      assert.deepEqual(grouped, g1.refs.lines.map((r) => r.id).sort());
+      const placed = [...grouped, ...g1.unassigned.map((r) => r.id)].sort();
+      assert.deepEqual(placed, g1.refs.lines.map((r) => r.id).sort());
+      assert.deepEqual(g1.unassigned, []);
+      for (const rowGroup of g1.rowGroups) {
+        if (rowGroup.members.length === 1) assert.ok(rowGroup.evidence.includes("single_member"));
+      }
       assert.ok(g1.rowGroups.length >= 2, `receipt ${fixture.id} should have several row bands`);
       assert.ok(g1.rowGroups.length < g1.refs.lines.length, `receipt ${fixture.id} should group some lines`);
       assert.ok(g1.columnGroups.length >= 1, `receipt ${fixture.id} should have at least one column cluster`);
