@@ -97,3 +97,32 @@ Git was already initialized; Stage 2 was already committed as baseline `9f40ca9`
 ## 10. Image-file confirmation
 
 Original receipt image files were not opened, inspected, decoded, or processed. All Stage 3 analysis and testing used the supplied OCR data exclusively.
+
+## 11. Targeted correction — singleton ambiguity (anchor vs non-anchor)
+
+After the Stage 3 report, the singleton ambiguity check in `findRowGroups()`
+(`src/geometry/analyze.ts`) was corrected: it previously tested every member
+of neighbouring bands, including their anchors. It now flags a singleton as
+`ambiguous` with `ambiguous_overlap` evidence only when, for a neighbouring
+band, the singleton fits a **non-anchor** member (`m !== other.anchor`) **and
+does not fit that band's anchor**. Fitting a neighbouring band's anchor alone
+does not trigger the condition. Singleton handling and evidence codes
+(`single_member`, `same_row_band`) are otherwise unchanged.
+
+Regression tests added to `test/geometry.test.ts` (geometry suite now 34
+tests):
+
+- Case A — anchor match only: under a centre-close regime
+  (`centerToleranceHeightRatio: 2.0`, `refHeight: 50`) a singleton fits a
+  neighbouring band's anchor via centre closeness but fits no non-anchor
+  member; it is not flagged ambiguous and carries no `ambiguous_overlap`
+  evidence. This test failed (`ambiguous: true`) before the correction.
+- Case B — non-anchor match: under the default config a singleton fits a
+  neighbouring band's non-anchor member (overlap) but not its anchor; it is
+  flagged ambiguous with `single_member` and `ambiguous_overlap` evidence
+  and the non-anchor note.
+
+Verification after the correction: `npm test` — **105 tests pass, 0 fail**;
+`npm run typecheck` — **clean**. No Stage 2 behaviour or fixtures,
+`test-data.txt`, or `opencode.json` were modified by this correction, and no
+image files were opened or processed.

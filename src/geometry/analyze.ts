@@ -143,9 +143,15 @@ export function findRowGroups(refs: readonly SpatialRef[], cfg: GeometryConfig, 
     if (band.members.length === 1) {
       evidence.push("single_member");
       // Isolation from neighbouring bands is only certain if the line fits
-      // no member of any other retained band; fitting a non-anchor member
-      // means the anchor rule alone decided its placement.
-      const closeToNeighbour = retained.some((other) => other !== band && other.members.some((m) => fitsBand(band.members[0]!, m, cfg, refHeight)));
+      // no non-anchor member of any other retained band; fitting such a
+      // member (but not that band's anchor) means the anchor rule alone
+      // decided its placement. Fitting a neighbouring band's anchor alone
+      // does not trigger this condition.
+      const singleton = band.members[0]!;
+      const closeToNeighbour = retained.some((other) =>
+        other !== band &&
+        !fitsBand(singleton, other.anchor, cfg, refHeight) &&
+        other.members.some((m) => m !== other.anchor && fitsBand(singleton, m, cfg, refHeight)));
       if (closeToNeighbour) {
         ambiguous = true;
         evidence.push("ambiguous_overlap");

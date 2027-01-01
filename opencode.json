@@ -9,7 +9,10 @@
       "name": "LLAMA",
       "package": "@opencode/ai/providers/openai-compatible",
       "settings": {
-        "baseURL": "http://127.0.0.1:9931/v1"
+        "baseURL": "http://127.0.0.1:9931/v1",
+        "headerTimeout": 1800000,
+        "chunkTimeout": 1800000,
+        "timeout": 1800000
       },
       "models": {
         "qwen4:35b-a3b-q4_K_M": {
@@ -25,11 +28,6 @@
             "context": 65536,
             "output": 16384
           },
-          "options": {
-            "headerTimeout": 1800000,
-            "chunkTimeout": 1800000,
-            "timeout": false
-          }
         }
       }
     }
@@ -37,7 +35,7 @@
   "agent": {
     "build": {
       "mode": "primary",
-      "model": "llama/qwen4:35b-a3b-q4_K_M",
+      "model": "llama/Muse-Glimmer-1.5-30B-UD-Q4_K_XL",
       "permission": {
         "edit": "allow",
         "bash": "allow"
@@ -45,7 +43,7 @@
     },
     "plan": {
       "mode": "primary",
-      "model": "llama/qwen4:35b-a3b-q4_K_M",
+      "model": "llama/Muse-Glimmer-1.5-30B-UD-Q4_K_XL",
       "permission": {
         "edit": "deny",
         "bash": "deny"
@@ -54,7 +52,7 @@
     "code-reviewer": {
       "description": "Reviews code for best practices and potential issues",
       "mode": "subagent",
-      "model": "llama/qwen4:35b-a3b-q4_K_M",
+      "model": "llama/Muse-Glimmer-1.5-30B-UD-Q4_K_XL",
       "prompt": "You are a code reviewer. Focus on security, performance, and maintainability.",
       "permission": {
         "edit": "deny"

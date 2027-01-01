@@ -123,6 +123,51 @@ describe("singleton rows and unassigned lines", () => {
     assert.ok(rows[1]!.evidence.includes("single_member"));
     assert.ok(rows[1]!.evidence.includes("ambiguous_overlap"));
   });
+  it("does not flag a singleton that fits only a neighbouring band's anchor", () => {
+    // Case A — anchor match only. Centre-close regime
+    // (centerToleranceHeightRatio 2.0, refHeight 50, so the row-gap
+    // threshold is 12.5). Centres: a 30, b 65, p 85, s 140.
+    // Bands: [a, b] (b overlaps a by 10), [p] (p starts 20 below a's end
+    // and its centre is 55 from a's, with min height 10: fits a by
+    // neither gap nor centre tolerance), and [s] (s starts 20 below p's
+    // end and its centre is 55 from p's: fits p by neither criterion).
+    // For the singleton check, s fits anchor a only via centre closeness
+    // (diff 110 <= 2.0 * min(60, 60) = 120, despite a 50-unit gap), but
+    // does not fit non-anchor b (centre diff 75 > 2.0 * min(60, 30) = 60,
+    // gap 30) or p. An anchor-only fit must not mark it ambiguous.
+    const cfg = resolveGeometryConfig({ centerToleranceHeightRatio: 2.0 });
+    const refs = [
+      ref("a", F(0, 0, 50, 60)),
+      ref("b", F(0, 50, 50, 30)),
+      ref("p", F(0, 80, 50, 10)),
+      ref("s", F(0, 110, 50, 60)),
+    ];
+    const rows = findRowGroups(refs, cfg, 50);
+    assert.equal(rows.length, 3);
+    assert.deepEqual(rows[0]!.members.map((m) => m.id), ["a", "b"]);
+    assert.deepEqual(rows[2]!.members.map((m) => m.id), ["s"]);
+    assert.equal(rows[2]!.ambiguous, false);
+    assert.ok(rows[2]!.evidence.includes("single_member"));
+    assert.ok(rows[2]!.evidence.includes("same_row_band"));
+    assert.ok(!rows[2]!.evidence.includes("ambiguous_overlap"));
+    assert.deepEqual(rows[2]!.notes, []);
+  });
+  it("flags a singleton that fits a non-anchor member but not the anchor", () => {
+    // Case B — non-anchor match. Default config, refHeight 20 (row-gap
+    // threshold 5, centre tolerance 9). a [0,20] centre 10, b [8,28]
+    // centre 18 (fits a: overlap 12), s [26,46] centre 36: s fits
+    // non-anchor b (overlap 2, gap 0) but not anchor a (gap 6 > 5,
+    // centre diff 26 > 9). It must be flagged ambiguous.
+    const refs = [ref("a", F(0, 0, 50, 20)), ref("b", F(0, 8, 50, 20)), ref("s", F(0, 26, 50, 20))];
+    const rows = findRowGroups(refs, CFG, 20);
+    assert.equal(rows.length, 2);
+    assert.deepEqual(rows[0]!.members.map((m) => m.id), ["a", "b"]);
+    assert.deepEqual(rows[1]!.members.map((m) => m.id), ["s"]);
+    assert.equal(rows[1]!.ambiguous, true);
+    assert.ok(rows[1]!.evidence.includes("single_member"));
+    assert.ok(rows[1]!.evidence.includes("ambiguous_overlap"));
+    assert.match(rows[1]!.notes.join(" "), /non-anchor/);
+  });
   it("excludes degenerate frames from row groups", () => {
     const rows = findRowGroups([ref("a", F(0, 0, 50, 20)), ref("z", F(0, 100, 50, 0))], CFG, 20);
     assert.deepEqual(rows.flatMap((r) => r.members.map((m) => m.id)), ["a"]);
