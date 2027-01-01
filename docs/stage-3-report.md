@@ -13,7 +13,7 @@
 | `src/geometry/analyze.ts` | Ref construction, horizontal/vertical alignment, row/column/multiline grouping, reading-order hypotheses, `analyzeGeometry`. |
 | `src/geometry/index.ts` | Geometry barrel export. |
 | `src/index.ts` | Re-exports `./geometry/index.ts` (Stage 2 exports unchanged). |
-| `test/geometry.test.ts` | 32 tests: measurements (negative/zero frames, partial overlap), direct horizontal/vertical alignment tests, row/column grouping, singleton/unassigned handling, source-index hypothesis association, determinism/provenance, multiline, ambiguity, and characterization over all five real fixtures. |
+| `test/geometry.test.ts` | 34 tests: measurements (negative/zero frames, partial overlap), direct horizontal/vertical alignment tests, row/column grouping, singleton/unassigned handling, source-index hypothesis association, determinism/provenance, multiline, ambiguity, and characterization over all five real fixtures. |
 | `docs/stage-3-report.md` | This report. |
 
 **Unchanged:** `test-data.txt`, all Stage 2 sources (`src/types.ts`, `validate.ts`, `normalize.ts`, `fixtures.ts`) and Stage 2 tests. The only pre-existing dirty file at start (`opencode.json`, harness model change) was left untouched.
@@ -82,7 +82,7 @@ Observations (geometric only): every receipt has multiple row bands and column c
 
 ## 7. Test and type-check results
 
-- `npm test`: **84 tests pass, 0 fail** (71 pre-existing Stage 2 tests unchanged and passing; 13 new Stage 3 tests).
+- `npm test`: **105 tests pass, 0 fail** (71 pre-existing Stage 2 tests unchanged and passing; 34 Stage 3 geometry tests).
 - `npm run typecheck`: **clean** (`tsc --noEmit`).
 - New tests cover: centre/overlap/gap math, negative and zero-sized frames, partial overlap, exact and approximate alignment, non-aligned objects, differing box sizes, multiline blocks, multiple blocks/lines in one probable row, spanning members, ambiguous arrangements, determinism, source-reference preservation, input non-mutation, and characterization invariants for all five real fixtures (partitioning, frame fidelity, hypothesis completeness). Tests assert geometric relationships and evidence only — no item/price/quantity labels.
 

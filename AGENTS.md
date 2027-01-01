@@ -1,7 +1,7 @@
 # Project instructions
 
 ## Goal
-Build a robust, language-agnostic restaurant receipt parser in JavaScript/TypeScript for Node.js. Input is OCR output; output is a JSON array of purchased-item records containing the recognized item name, individual/unit price (not extended row total), and the item-name bounding box in original image coordinates.
+Build a robust, language-agnostic restaurant receipt parser in JavaScript/TypeScript for Node.js. Input is OCR output from Google ML Kit OCR; output is a JSON array of purchased-item records containing the recognized item name, individual/unit price (not extended row total), and the item-name bounding box in original image coordinates.
 
 Do not rely on language-specific keywords or translations to identify items or prices. Use layout, geometry, numeric relationships, and evidence. Preserve recognized OCR text; do not silently translate or “correct” it.
 
@@ -14,6 +14,7 @@ Do not rely on language-specific keywords or translations to identify items or p
 6. **Expect OCR defects:** split/merged numeric fragments, wrapped names, price lines above or below names, noisy text, unusual ordering, and negative/out-of-image coordinates.
 7. **Explain decisions:** retain candidate roles, associations, evidence, and confidence/reason codes for diagnostics.
 8. **Avoid overfitting:** the five initial receipts are fixtures, not a complete specification.
+9. **Short comments:** code comments must be short and concise, at most 4 lines of text, excluding separator lines.
 
 ## Workflow and approval gates
 Work in small, reviewable stages. Before each stage, state its goal and planned changes. After each stage, report changed files, tests, results, unresolved questions, and recommended next stage.
