@@ -9,3 +9,4 @@ export { normalizeDocument, OcrValidationError } from "./normalize.ts";
 export { loadReceiptFixtures } from "./fixtures.ts";
 export type { FixtureProvenance, ReceiptFixture } from "./fixtures.ts";
 export * from "./geometry/index.ts";
+export * from "./numeric/index.ts";
